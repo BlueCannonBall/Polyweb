@@ -43,6 +43,7 @@ namespace pw {
         if (secure) {
             TLSClient client;
             client.http_config = config.http;
+            client.buf_receiver.capacity = config.buf_capacity;
             pn::Error config_error;
             if (pn::Status result = client.connect(hostname, port, [&config, &config_error](auto& client) {
                     if (pn::Status result = config.tcp.apply(client); !result) {
@@ -80,6 +81,7 @@ namespace pw {
         } else {
             Client client;
             client.http_config = config.http;
+            client.buf_receiver.capacity = config.buf_capacity;
             pn::Error config_error;
             if (pn::Status result = client.connect(hostname, port, [&config, &config_error](auto& client) {
                     if (pn::Status result = config.tcp.apply(client); !result) {
