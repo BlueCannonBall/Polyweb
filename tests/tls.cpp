@@ -1,4 +1,5 @@
 #include "Polynet/tls.hpp"
+#include "support.hpp"
 #include "test.hpp"
 #include <memory>
 #include <string>
@@ -64,7 +65,7 @@ TEST(tls_transfers_large_data_in_both_directions) {
     std::vector<char> client_received(server_payload.size());
     std::string server_error;
 
-    std::thread server_thread([&] {
+    ServerThread server_thread(listener, [&] {
         struct sockaddr_storage peer_address = {};
         socklen_t peer_address_length = sizeof peer_address;
         if (pn::sockfd_t fd = ::accept(listener.fd, (struct sockaddr*) &peer_address, &peer_address_length); fd == PN_INVALID_SOCKFD) {
@@ -153,7 +154,7 @@ TEST(tls_verifies_a_trusted_hostname) {
     CHECK(::listen(listener.fd, 1) == PN_OK);
 
     std::string server_error;
-    std::thread server_thread([&] {
+    ServerThread server_thread(listener, [&] {
         struct sockaddr_storage peer_address = {};
         socklen_t peer_address_length = sizeof peer_address;
         if (pn::sockfd_t fd = ::accept(listener.fd, (struct sockaddr*) &peer_address, &peer_address_length); fd == PN_INVALID_SOCKFD) {
@@ -195,7 +196,7 @@ TEST(tls_rejects_a_hostname_mismatch) {
     CHECK(::listen(listener.fd, 1) == PN_OK);
 
     bool server_accepted = false;
-    std::thread server_thread([&] {
+    ServerThread server_thread(listener, [&] {
         struct sockaddr_storage peer_address = {};
         socklen_t peer_address_length = sizeof peer_address;
         if (pn::sockfd_t fd = ::accept(listener.fd, (struct sockaddr*) &peer_address, &peer_address_length); fd != PN_INVALID_SOCKFD) {
@@ -228,7 +229,7 @@ TEST(tls_does_not_send_sni_for_an_ip_literal) {
     CHECK(::listen(listener.fd, 1) == PN_OK);
 
     std::string server_error;
-    std::thread server_thread([&] {
+    ServerThread server_thread(listener, [&] {
         struct sockaddr_storage peer_address = {};
         socklen_t peer_address_length = sizeof peer_address;
         if (pn::sockfd_t fd = ::accept(listener.fd, (struct sockaddr*) &peer_address, &peer_address_length); fd == PN_INVALID_SOCKFD) {
@@ -270,7 +271,7 @@ TEST(tls_rejects_an_eof_during_the_handshake) {
     CHECK(::listen(listener.fd, 1) == PN_OK);
 
     bool server_accepted = false;
-    std::thread server_thread([&] {
+    ServerThread server_thread(listener, [&] {
         struct sockaddr_storage peer_address = {};
         socklen_t peer_address_length = sizeof peer_address;
         if (pn::sockfd_t fd = ::accept(listener.fd, (struct sockaddr*) &peer_address, &peer_address_length); fd != PN_INVALID_SOCKFD) {
@@ -297,7 +298,7 @@ TEST(tls_rejects_truncated_application_data) {
     CHECK(::listen(listener.fd, 1) == PN_OK);
 
     std::string server_error;
-    std::thread server_thread([&] {
+    ServerThread server_thread(listener, [&] {
         struct sockaddr_storage peer_address = {};
         socklen_t peer_address_length = sizeof peer_address;
         if (pn::sockfd_t fd = ::accept(listener.fd, (struct sockaddr*) &peer_address, &peer_address_length); fd == PN_INVALID_SOCKFD) {
@@ -339,7 +340,7 @@ TEST(tls_allows_simultaneous_writers) {
     std::vector<char> second_payload(32 * 1024, 'b');
     std::vector<char> received(first_payload.size() + second_payload.size());
     std::string server_error;
-    std::thread server_thread([&] {
+    ServerThread server_thread(listener, [&] {
         struct sockaddr_storage peer_address = {};
         socklen_t peer_address_length = sizeof peer_address;
         if (pn::sockfd_t fd = ::accept(listener.fd, (struct sockaddr*) &peer_address, &peer_address_length); fd == PN_INVALID_SOCKFD) {
@@ -395,7 +396,7 @@ TEST(tls_context_is_shared_across_connections) {
     CHECK(::listen(listener.fd, 2) == PN_OK);
 
     std::string server_error;
-    std::thread server_thread([&] {
+    ServerThread server_thread(listener, [&] {
         for (int i = 0; i < 2; ++i) {
             struct sockaddr_storage peer_address = {};
             socklen_t peer_address_length = sizeof peer_address;
@@ -443,7 +444,7 @@ TEST(tls_context_may_be_closed_while_its_connections_live_on) {
 
     std::vector<char> payload(64 * 1024, 'x');
     std::string server_error;
-    std::thread server_thread([&] {
+    ServerThread server_thread(listener, [&] {
         struct sockaddr_storage peer_address = {};
         socklen_t peer_address_length = sizeof peer_address;
         pn::sockfd_t fd = ::accept(listener.fd, (struct sockaddr*) &peer_address, &peer_address_length);
@@ -491,7 +492,7 @@ TEST(tls_client_adopts_an_already_connected_socket) {
     uint16_t port = listening_port(listener);
 
     std::string server_error;
-    std::thread server_thread([&] {
+    ServerThread server_thread(listener, [&] {
         struct sockaddr_storage peer_address = {};
         socklen_t peer_address_length = sizeof peer_address;
         pn::sockfd_t fd = ::accept(listener.fd, (struct sockaddr*) &peer_address, &peer_address_length);
@@ -536,7 +537,7 @@ TEST(tls_init_failure_leaves_the_socket_to_its_owner) {
     CHECK(::listen(listener.fd, 1) == PN_OK);
 
     std::string server_error;
-    std::thread server_thread([&] {
+    ServerThread server_thread(listener, [&] {
         struct sockaddr_storage peer_address = {};
         socklen_t peer_address_length = sizeof peer_address;
         pn::sockfd_t fd = ::accept(listener.fd, (struct sockaddr*) &peer_address, &peer_address_length);
@@ -579,7 +580,7 @@ TEST(tls_close_honours_the_layers_it_is_given) {
     CHECK(listener.bind("127.0.0.1", (unsigned short) 0));
     CHECK(::listen(listener.fd, 1) == PN_OK);
 
-    std::thread server_thread([&] {
+    ServerThread server_thread(listener, [&] {
         struct sockaddr_storage peer_address = {};
         socklen_t peer_address_length = sizeof peer_address;
         if (pn::sockfd_t fd = ::accept(listener.fd, (struct sockaddr*) &peer_address, &peer_address_length); fd != PN_INVALID_SOCKFD) {
@@ -625,7 +626,7 @@ TEST(tls_context_is_shared_by_two_listeners) {
     CHECK(::listen(first.fd, 1) == PN_OK);
 
     std::string server_error;
-    std::thread server_thread([&] {
+    ServerThread server_thread(first, [&] {
         struct sockaddr_storage peer_address = {};
         socklen_t peer_address_length = sizeof peer_address;
         pn::sockfd_t fd = ::accept(first.fd, (struct sockaddr*) &peer_address, &peer_address_length);
@@ -671,7 +672,7 @@ TEST(one_tls_context_serves_concurrent_handshakes) {
     std::vector<std::string> server_errors(connection_count);
     std::vector<std::string> client_errors(connection_count);
 
-    std::thread acceptor([&] {
+    ServerThread acceptor(server, [&] {
         std::vector<std::thread> handshakes;
         for (size_t i = 0; i < connection_count; ++i) {
             struct sockaddr_storage peer_address = {};

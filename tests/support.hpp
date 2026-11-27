@@ -6,6 +6,8 @@
 #include <cstring>
 #include <limits>
 #include <system_error>
+#include <thread>
+#include <utility>
 #include <vector>
 
 class ScriptedConnection : public pn::tcp::Connection {
@@ -56,6 +58,39 @@ public:
             memcpy(buf, input.data() + input_cursor, received);
         }
         return received;
+    }
+};
+
+// A thread that serves a listener and is joined even when an assertion throws.
+// Destroying a joinable thread ends the process, which would hide the assertion's
+// failure, so the listener is shut down first to wake accept and only then joined
+class ServerThread {
+protected:
+    pn::tcp::Server& listener;
+    std::thread thread;
+
+public:
+    template <typename F>
+    ServerThread(pn::tcp::Server& listener, F&& func):
+        listener(listener),
+        thread(std::forward<F>(func)) {}
+
+    ServerThread(const ServerThread&) = delete;
+    ServerThread& operator=(const ServerThread&) = delete;
+
+    ~ServerThread() {
+        if (thread.joinable()) {
+#ifdef _WIN32
+            (void) listener.close();
+#else
+            (void) ::shutdown(listener.fd, SHUT_RDWR);
+#endif
+            thread.join();
+        }
+    }
+
+    void join() {
+        thread.join();
     }
 };
 
