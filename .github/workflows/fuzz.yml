@@ -16,7 +16,8 @@ jobs:
   seeds:
     name: Seeds (${{ matrix.target }})
     if: github.event_name == 'push' || github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    # apt.llvm.org publishes Clang 20 for Ubuntu 24.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -62,7 +63,8 @@ jobs:
   nightly:
     name: Nightly (${{ matrix.target }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    # Use the same Clang 20 toolchain as the Seeds jobs
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
