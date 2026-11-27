@@ -167,7 +167,7 @@ TEST(websocket_connection_automatically_replies_to_control_messages) {
     CHECK(::listen(listener.fd, 1) == PN_OK);
 
     std::string server_error;
-    std::thread server_thread([&] {
+    ServerThread server_thread(listener, [&] {
         struct sockaddr_storage peer_address = {};
         socklen_t peer_address_length = sizeof peer_address;
         if (pn::sockfd_t fd = ::accept(listener.fd, (struct sockaddr*) &peer_address, &peer_address_length); fd == PN_INVALID_SOCKFD) {

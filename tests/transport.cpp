@@ -58,11 +58,14 @@ TEST(task_manager_waits_for_the_tasks_it_tracks) {
         manager.wait();
     });
     waiter_started.get_future().wait();
-    CHECK(waiter.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout);
+    // Observed first, asserted later: a failing CHECK here would leave the worker
+    // joinable, and it cannot be joined until the promise below releases it
+    std::future_status status = waiter.wait_for(std::chrono::milliseconds(0));
 
     allow_task_to_finish.set_value();
     waiter.get();
     worker.join();
+    CHECK(status == std::future_status::timeout);
     CHECK(task_finished);
 }
 
