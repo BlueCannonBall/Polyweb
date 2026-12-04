@@ -655,6 +655,66 @@ TEST(http_client_and_server_loopback) {
     CHECK(response.body_string() == "created");
 }
 
+TEST(proxied_fetch_reads_only_the_connect_response_head) {
+    pn::tcp::Server listener;
+    CHECK(listener.bind("127.0.0.1", (unsigned short) 0));
+    CHECK(::listen(listener.fd, 1) == PN_OK);
+
+    std::string server_error;
+    ServerThread server_thread(listener, [&] {
+        struct sockaddr_storage peer_address = {};
+        socklen_t peer_address_length = sizeof peer_address;
+        pn::sockfd_t fd = ::accept(listener.fd, (struct sockaddr*) &peer_address, &peer_address_length);
+        if (fd == PN_INVALID_SOCKFD) {
+            server_error = pn::make_last_socket_error("accept test connection").message();
+            return;
+        }
+
+        pn::tcp::Connection connection(fd, *(struct sockaddr*) &peer_address, peer_address_length);
+        if (pn::Status result = set_socket_timeout(connection); !result) {
+            server_error = result.error().message();
+            return;
+        }
+
+        pn::tcp::BufReceiver receiver;
+        pw::Request connect_request;
+        if (!connect_request.parse(connection, receiver) || connect_request.method != "CONNECT") {
+            server_error = "expected CONNECT request";
+            return;
+        }
+
+        // A successful CONNECT switches to tunnel bytes after its headers, even if
+        // a proxy incorrectly advertises a response body.
+        pw::Response connect_response(200, pw::Headers {{"Content-Length", "5"}});
+        if (pn::Status result = connect_response.build(connection, PW_HTTP_MESSAGE_PART_HEAD); !result) {
+            server_error = result.error().message();
+            return;
+        }
+
+        pw::Request request;
+        if (!request.parse(connection, receiver) || request.method != "GET" || request.target != "/through-tunnel") {
+            server_error = "expected tunneled GET request";
+            return;
+        }
+
+        if (pn::Status result = pw::Response(201, "tunneled").build(connection); !result) {
+            server_error = result.error().message();
+        }
+    });
+
+    pw::ClientConfig config;
+    config.tcp.recv_timeout = std::chrono::seconds(2);
+    const std::string proxy_url = "http://127.0.0.1:" + std::to_string(listening_port(listener));
+    pw::Response response;
+    auto result = pw::proxied_fetch("http://example.test/through-tunnel", proxy_url, response, {}, config);
+    server_thread.join();
+
+    CHECK(result);
+    CHECK(server_error.empty());
+    CHECK(response.status_code == 201);
+    CHECK(response.body_string() == "tunneled");
+}
+
 TEST(closing_a_connection_discards_what_it_had_buffered) {
     // Two pipelined responses arrive together, so the second stays in the receiver
     ScriptedConnection conn(to_bytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"

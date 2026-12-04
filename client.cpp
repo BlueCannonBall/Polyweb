@@ -229,7 +229,7 @@ namespace pw {
         }
 
         Response connect_resp;
-        if (pn::Status result = client.recv(connect_resp, false); !result) {
+        if (pn::Status result = client.recv(connect_resp, PW_HTTP_MESSAGE_PART_HEAD); !result) {
             return result;
         } else if (connect_resp.status_code_category() != 200) {
             return std::unexpected(make_polyweb_error(PW_ERROR_PROXY_CONNECT_REJECTED, "perform HTTP proxy CONNECT"));
