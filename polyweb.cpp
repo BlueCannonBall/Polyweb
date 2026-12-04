@@ -436,71 +436,9 @@ namespace pw {
         }
     }
 
-    std::vector<char> Request::build(int parts) {
-        std::vector<char> ret;
-
-        if (parts & PW_HTTP_MESSAGE_PART_START_LINE) {
-            ret.insert(ret.end(), method.begin(), method.end());
-            ret.push_back(' ');
-
-            std::string encoded_target = percent_encode(target);
-            ret.insert(ret.end(), encoded_target.begin(), encoded_target.end());
-            if (!query_parameters->empty()) {
-                ret.push_back('?');
-                std::string query_string = query_parameters.build();
-                ret.insert(ret.end(), query_string.begin(), query_string.end());
-            }
-            ret.push_back(' ');
-
-            ret.insert(ret.end(), http_version.begin(), http_version.end());
-            ret.insert(ret.end(), {'\r', '\n'});
-        }
-
-        if (parts & PW_HTTP_MESSAGE_PART_HEADERS) {
-            for (const auto& header : headers) {
-                ret.insert(ret.end(), header.first.begin(), header.first.end());
-                ret.insert(ret.end(), {':', ' '});
-                ret.insert(ret.end(), header.second.begin(), header.second.end());
-                ret.insert(ret.end(), {'\r', '\n'});
-            }
-
-            if (send_cb) {
-                if (!headers.count("Transfer-Encoding")) {
-                    std::string header = "Transfer-Encoding: chunked\r\n";
-                    ret.insert(ret.end(), header.begin(), header.end());
-                }
-            } else if (!body.empty() && !headers.count("Content-Length")) {
-                std::string header = "Content-Length: " + std::to_string(body.size()) + "\r\n";
-                ret.insert(ret.end(), header.begin(), header.end());
-            }
-            ret.insert(ret.end(), {'\r', '\n'});
-        }
-
-        if (parts & PW_HTTP_MESSAGE_PART_BODY) {
-            if (send_cb) {
-                for (auto cb = std::exchange(send_cb, {}); const auto& chunk : std::move(cb)()) {
-                    if (chunk.empty()) continue;
-
-                    std::ostringstream ss;
-                    ss << std::hex << chunk.size() << "\r\n";
-                    std::string str = ss.str();
-                    ret.insert(ret.end(), str.begin(), str.end());
-                    ret.insert(ret.end(), chunk.begin(), chunk.end());
-                    ret.insert(ret.end(), {'\r', '\n'});
-                }
-
-                static constexpr char last_chunk[] = "0\r\n\r\n";
-                ret.insert(ret.end(), last_chunk, last_chunk + 5);
-            } else {
-                ret.insert(ret.end(), body.begin(), body.end());
-            }
-        }
-
-        return ret;
-    }
-
-    pn::Status Request::build(pn::tcp::Connection& conn, int parts) {
-        auto data = build(send_cb ? parts & ~PW_HTTP_MESSAGE_PART_BODY : parts);
+    template <typename Derived>
+    pn::Status Message<Derived>::build(pn::tcp::Connection& conn, int parts) {
+        auto data = ((Derived&) *this).build(send_cb ? parts & ~PW_HTTP_MESSAGE_PART_BODY : parts);
         if (pn::Result<size_t> result = conn.sendall(data.data(), data.size()); !result) {
             return std::unexpected(result.error());
         } else if (*result != data.size()) {
@@ -534,49 +472,9 @@ namespace pw {
         return {};
     }
 
-    pn::Status Request::parse(pn::tcp::Connection& conn, pn::tcp::BufReceiver& buf_receiver, int parts, const MessageConfig& config) {
-        return parse(conn, buf_receiver, parts, config, false);
-    }
-
-    pn::Status Request::parse(pn::tcp::Connection& conn, pn::tcp::BufReceiver& buf_receiver, int parts, const MessageConfig& config, bool discard) {
+    template <typename Derived>
+    pn::Status Message<Derived>::parse(pn::tcp::Connection& conn, pn::tcp::BufReceiver& buf_receiver, int parts, const MessageConfig& config, bool discard) {
         const auto& [header_climit, header_name_rlimit, header_value_rlimit, body_chunk_rlimit, body_rlimit, misc_rlimit] = config;
-        if (parts & PW_HTTP_MESSAGE_PART_START_LINE) {
-            body_received = 0;
-            body_started = false;
-
-            method.clear();
-            if (pn::Status result = detail::recv_until(conn, buf_receiver, std::back_inserter(method), ' ', misc_rlimit); !result) {
-                return result;
-            }
-            if (method.empty()) {
-                return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_HTTP, "parse HTTP request method"));
-            }
-
-            target.clear();
-            if (pn::Status result = detail::recv_until(conn, buf_receiver, std::back_inserter(target), ' ', misc_rlimit); !result) {
-                return result;
-            }
-            if (target.empty()) {
-                return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_HTTP, "parse HTTP request target"));
-            }
-
-            query_parameters->clear();
-            if (auto query_string_begin = std::find(target.begin(), target.end(), '?'); query_string_begin != target.end()) {
-                if (std::next(query_string_begin) != target.end()) {
-                    query_parameters.parse(std::string(std::next(query_string_begin), target.end()));
-                }
-                target.resize(std::distance(target.begin(), query_string_begin));
-            }
-            target = percent_decode(target);
-
-            http_version.clear();
-            if (pn::Status result = detail::recv_until(conn, buf_receiver, std::back_inserter(http_version), "\r\n", misc_rlimit); !result) {
-                return result;
-            }
-            if (http_version.empty()) {
-                return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_HTTP, "parse HTTP request version"));
-            }
-        }
 
         if (parts & PW_HTTP_MESSAGE_PART_HEADERS) {
             headers.clear();
@@ -649,15 +547,16 @@ namespace pw {
                             if (discard || recv_cb) {
                                 for (unsigned long long received = 0; received < chunk_size;) {
                                     std::vector<char> chunk(std::min<unsigned long long>(chunk_size - received, body_chunk_rlimit));
-                                    pn::Result<size_t> result = buf_receiver.recvall(conn, chunk.data(), chunk.size());
+                                    pn::Result<size_t> result = buf_receiver.recv(conn, chunk.data(), chunk.size());
                                     if (!result) {
                                         return std::unexpected(result.error());
                                     }
-                                    received += *result;
-                                    if (*result != chunk.size()) {
+                                    if (!*result) {
                                         return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_HTTP, "read HTTP chunk"));
                                     }
+                                    chunk.resize(*result);
 
+                                    received += chunk.size();
                                     if (!discard && !recv_cb(std::move(chunk))) {
                                         return std::unexpected(pn::make_polynet_error(pn::PN_ERROR_USER_CALLBACK, "process HTTP body callback"));
                                     }
@@ -699,15 +598,16 @@ namespace pw {
                     if (discard || recv_cb) {
                         while (body_received < content_len) {
                             std::vector<char> chunk(std::min<unsigned long long>(content_len - body_received, body_chunk_rlimit));
-                            pn::Result<size_t> result = buf_receiver.recvall(conn, chunk.data(), chunk.size());
+                            pn::Result<size_t> result = buf_receiver.recv(conn, chunk.data(), chunk.size());
                             if (!result) {
                                 return std::unexpected(result.error());
                             }
-                            body_received += *result;
-                            if (*result != chunk.size()) {
+                            if (!*result) {
                                 return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_HTTP, "read HTTP body"));
                             }
+                            chunk.resize(*result);
 
+                            body_received += chunk.size();
                             if (!discard && !recv_cb(std::move(chunk))) {
                                 return std::unexpected(pn::make_polynet_error(pn::PN_ERROR_USER_CALLBACK, "process HTTP body callback"));
                             }
@@ -732,6 +632,115 @@ namespace pw {
         }
 
         return {};
+    }
+
+    std::vector<char> Request::build(int parts) {
+        std::vector<char> ret;
+
+        if (parts & PW_HTTP_MESSAGE_PART_START_LINE) {
+            ret.insert(ret.end(), method.begin(), method.end());
+            ret.push_back(' ');
+
+            std::string encoded_target = percent_encode(target);
+            ret.insert(ret.end(), encoded_target.begin(), encoded_target.end());
+            if (!query_parameters->empty()) {
+                ret.push_back('?');
+                std::string query_string = query_parameters.build();
+                ret.insert(ret.end(), query_string.begin(), query_string.end());
+            }
+            ret.push_back(' ');
+
+            ret.insert(ret.end(), http_version.begin(), http_version.end());
+            ret.insert(ret.end(), {'\r', '\n'});
+        }
+
+        if (parts & PW_HTTP_MESSAGE_PART_HEADERS) {
+            for (const auto& header : headers) {
+                ret.insert(ret.end(), header.first.begin(), header.first.end());
+                ret.insert(ret.end(), {':', ' '});
+                ret.insert(ret.end(), header.second.begin(), header.second.end());
+                ret.insert(ret.end(), {'\r', '\n'});
+            }
+
+            if (send_cb) {
+                if (!headers.count("Transfer-Encoding")) {
+                    std::string header = "Transfer-Encoding: chunked\r\n";
+                    ret.insert(ret.end(), header.begin(), header.end());
+                }
+            } else if (!body.empty() && !headers.count("Content-Length")) {
+                std::string header = "Content-Length: " + std::to_string(body.size()) + "\r\n";
+                ret.insert(ret.end(), header.begin(), header.end());
+            }
+            ret.insert(ret.end(), {'\r', '\n'});
+        }
+
+        if (parts & PW_HTTP_MESSAGE_PART_BODY) {
+            if (send_cb) {
+                for (auto cb = std::exchange(send_cb, {}); const auto& chunk : std::move(cb)()) {
+                    if (chunk.empty()) continue;
+
+                    std::ostringstream ss;
+                    ss << std::hex << chunk.size() << "\r\n";
+                    std::string str = ss.str();
+                    ret.insert(ret.end(), str.begin(), str.end());
+                    ret.insert(ret.end(), chunk.begin(), chunk.end());
+                    ret.insert(ret.end(), {'\r', '\n'});
+                }
+
+                static constexpr char last_chunk[] = "0\r\n\r\n";
+                ret.insert(ret.end(), last_chunk, last_chunk + 5);
+            } else {
+                ret.insert(ret.end(), body.begin(), body.end());
+            }
+        }
+
+        return ret;
+    }
+
+    pn::Status Request::parse(pn::tcp::Connection& conn, pn::tcp::BufReceiver& buf_receiver, int parts, const MessageConfig& config) {
+        return parse(conn, buf_receiver, parts, config, false);
+    }
+
+    pn::Status Request::parse(pn::tcp::Connection& conn, pn::tcp::BufReceiver& buf_receiver, int parts, const MessageConfig& config, bool discard) {
+        if (parts & PW_HTTP_MESSAGE_PART_START_LINE) {
+            body_received = 0;
+            body_started = false;
+
+            method.clear();
+            if (pn::Status result = detail::recv_until(conn, buf_receiver, std::back_inserter(method), ' ', config.misc_rlimit); !result) {
+                return result;
+            }
+            if (method.empty()) {
+                return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_HTTP, "parse HTTP request method"));
+            }
+
+            target.clear();
+            if (pn::Status result = detail::recv_until(conn, buf_receiver, std::back_inserter(target), ' ', config.misc_rlimit); !result) {
+                return result;
+            }
+            if (target.empty()) {
+                return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_HTTP, "parse HTTP request target"));
+            }
+
+            query_parameters->clear();
+            if (auto query_string_begin = std::find(target.begin(), target.end(), '?'); query_string_begin != target.end()) {
+                if (std::next(query_string_begin) != target.end()) {
+                    query_parameters.parse(std::string(std::next(query_string_begin), target.end()));
+                }
+                target.resize(std::distance(target.begin(), query_string_begin));
+            }
+            target = percent_decode(target);
+
+            http_version.clear();
+            if (pn::Status result = detail::recv_until(conn, buf_receiver, std::back_inserter(http_version), "\r\n", config.misc_rlimit); !result) {
+                return result;
+            }
+            if (http_version.empty()) {
+                return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_HTTP, "parse HTTP request version"));
+            }
+        }
+
+        return Message::parse(conn, buf_receiver, parts, config, discard);
     }
 
     std::vector<char> Response::build(int parts) {
@@ -795,49 +804,13 @@ namespace pw {
         return ret;
     }
 
-    pn::Status Response::build(pn::tcp::Connection& conn, int parts) {
-        auto data = build(send_cb ? parts & ~PW_HTTP_MESSAGE_PART_BODY : parts);
-        if (pn::Result<size_t> result = conn.sendall(data.data(), data.size()); !result) {
-            return std::unexpected(result.error());
-        } else if (*result != data.size()) {
-            return std::unexpected(pn::Error {std::make_error_code(std::errc::io_error), "write HTTP message"});
-        }
-
-        if ((parts & PW_HTTP_MESSAGE_PART_BODY) && send_cb) {
-            for (auto cb = std::exchange(send_cb, {}); auto chunk : std::move(cb)()) {
-                if (chunk.empty()) continue;
-
-                std::ostringstream ss;
-                ss << std::hex << chunk.size() << "\r\n";
-                std::string str = ss.str();
-                chunk.insert(chunk.begin(), str.begin(), str.end());
-                chunk.insert(chunk.end(), {'\r', '\n'});
-                if (pn::Result<size_t> result = conn.sendall(chunk.data(), chunk.size()); !result) {
-                    return std::unexpected(result.error());
-                } else if (*result != chunk.size()) {
-                    return std::unexpected(pn::Error {std::make_error_code(std::errc::io_error), "write HTTP chunk"});
-                }
-            }
-
-            static constexpr char last_chunk[] = "0\r\n\r\n";
-            if (pn::Result<size_t> result = conn.sendall(last_chunk, 5); !result) {
-                return std::unexpected(result.error());
-            } else if (*result != 5) {
-                return std::unexpected(pn::Error {std::make_error_code(std::errc::io_error), "write HTTP chunk terminator"});
-            }
-        }
-
-        return {};
-    }
-
     pn::Status Response::parse(pn::tcp::Connection& conn, pn::tcp::BufReceiver& buf_receiver, int parts, const MessageConfig& config) {
-        const auto& [header_climit, header_name_rlimit, header_value_rlimit, body_chunk_rlimit, body_rlimit, misc_rlimit] = config;
         if (parts & PW_HTTP_MESSAGE_PART_START_LINE) {
             body_received = 0;
             body_started = false;
 
             http_version.clear();
-            if (pn::Status result = detail::recv_until(conn, buf_receiver, std::back_inserter(http_version), ' ', misc_rlimit); !result) {
+            if (pn::Status result = detail::recv_until(conn, buf_receiver, std::back_inserter(http_version), ' ', config.misc_rlimit); !result) {
                 return result;
             }
             if (http_version.empty()) {
@@ -845,7 +818,7 @@ namespace pw {
             }
 
             std::string status_code_string;
-            if (pn::Status result = detail::recv_until(conn, buf_receiver, std::back_inserter(status_code_string), ' ', misc_rlimit); !result) {
+            if (pn::Status result = detail::recv_until(conn, buf_receiver, std::back_inserter(status_code_string), ' ', config.misc_rlimit); !result) {
                 return result;
             }
             if (status_code_string.empty()) {
@@ -857,7 +830,7 @@ namespace pw {
             }
 
             reason_phrase.clear();
-            if (pn::Status result = detail::recv_until(conn, buf_receiver, std::back_inserter(reason_phrase), "\r\n", misc_rlimit); !result) {
+            if (pn::Status result = detail::recv_until(conn, buf_receiver, std::back_inserter(reason_phrase), "\r\n", config.misc_rlimit); !result) {
                 return result;
             }
             if (reason_phrase.empty()) {
@@ -865,159 +838,9 @@ namespace pw {
             }
         }
 
-        if (parts & PW_HTTP_MESSAGE_PART_HEADERS) {
-            headers.clear();
-
-            char crlf[2];
-            if (pn::Result<size_t> result = buf_receiver.recvall(conn, crlf, sizeof crlf); !result) {
-                return std::unexpected(result.error());
-            } else if (*result != sizeof crlf) {
-                return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_HTTP, "parse HTTP header terminator"));
-            }
-
-            if (memcmp("\r\n", crlf, sizeof crlf)) {
-                buf_receiver.rewind(crlf, sizeof crlf);
-
-                for (unsigned int i = 0;; ++i) {
-                    if (i >= header_climit) {
-                        return std::unexpected(make_polyweb_error(PW_ERROR_LIMIT_EXCEEDED, "parse HTTP header count"));
-                    }
-
-                    std::string header_name;
-                    if (pn::Status result = detail::recv_until(conn, buf_receiver, std::back_inserter(header_name), ':', header_name_rlimit); !result) {
-                        return result;
-                    }
-                    if (header_name.empty()) {
-                        return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_HTTP, "parse HTTP header name"));
-                    }
-
-                    std::string header_value;
-                    if (pn::Status result = detail::recv_until(conn, buf_receiver, std::back_inserter(header_value), "\r\n", header_value_rlimit); !result) {
-                        return result;
-                    }
-                    string::trim(header_value);
-
-                    headers.insert_or_assign(std::move(header_name), std::move(header_value));
-
-                    if (pn::Result<size_t> result = buf_receiver.recvall(conn, crlf, sizeof crlf); !result) {
-                        return std::unexpected(result.error());
-                    } else if (*result != sizeof crlf) {
-                        return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_HTTP, "parse HTTP header terminator"));
-                    }
-
-                    if (!memcmp("\r\n", crlf, sizeof crlf)) {
-                        break;
-                    }
-                    buf_receiver.rewind(crlf, sizeof crlf);
-                }
-            }
-        }
-
-        if (parts & PW_HTTP_MESSAGE_PART_BODY) {
-            body_started = true;
-            body.clear();
-            if (auto transfer_encoding_it = headers.find("Transfer-Encoding"); transfer_encoding_it != headers.end()) {
-                if (string::iequals(transfer_encoding_it->second, "chunked")) {
-                    unsigned long long chunk_size;
-                    do {
-                        std::string chunk_size_string;
-                        if (pn::Status result = detail::recv_until(conn, buf_receiver, std::back_inserter(chunk_size_string), "\r\n", misc_rlimit); !result) {
-                            return result;
-                        }
-                        if (chunk_size_string.empty()) {
-                            return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_HTTP, "parse HTTP chunk size"));
-                        }
-                        if (auto result = std::from_chars(chunk_size_string.data(), chunk_size_string.data() + chunk_size_string.size(), chunk_size, 16);
-                            result.ec != std::errc {} || result.ptr != chunk_size_string.data() + chunk_size_string.size()) {
-                            return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_HTTP, "parse HTTP chunk size"));
-                        }
-
-                        if (chunk_size) {
-                            if (recv_cb) {
-                                for (unsigned long long received = 0; received < chunk_size;) {
-                                    std::vector<char> chunk(std::min<unsigned long long>(chunk_size - received, body_chunk_rlimit));
-                                    pn::Result<size_t> result = buf_receiver.recvall(conn, chunk.data(), chunk.size());
-                                    if (!result) {
-                                        return std::unexpected(result.error());
-                                    }
-                                    received += *result;
-                                    if (*result != chunk.size()) {
-                                        return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_HTTP, "read HTTP chunk"));
-                                    }
-
-                                    if (!recv_cb(std::move(chunk))) {
-                                        return std::unexpected(pn::make_polynet_error(pn::PN_ERROR_USER_CALLBACK, "process HTTP body callback"));
-                                    }
-                                }
-                            } else {
-                                size_t end = body.size();
-                                if (chunk_size > body_rlimit - end) {
-                                    return std::unexpected(make_polyweb_error(PW_ERROR_LIMIT_EXCEEDED, "read HTTP body"));
-                                }
-                                body.resize(end + chunk_size);
-                                if (pn::Result<size_t> result = buf_receiver.recvall(conn, &body[end], chunk_size); !result) {
-                                    return std::unexpected(result.error());
-                                } else if (*result != chunk_size) {
-                                    body.resize(end + *result);
-                                    return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_HTTP, "read HTTP chunk"));
-                                }
-                            }
-                        }
-
-                        char crlf[2];
-                        if (pn::Result<size_t> result = buf_receiver.recvall(conn, crlf, sizeof crlf); !result) {
-                            return std::unexpected(result.error());
-                        } else if (*result != sizeof crlf) {
-                            return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_HTTP, "read HTTP chunk terminator"));
-                        }
-                    } while (chunk_size);
-                } else { // Only chunked transfer encoding is supported atm
-                    return std::unexpected(make_polyweb_error(PW_ERROR_UNSUPPORTED, "parse HTTP transfer encoding"));
-                }
-            } else if (auto content_len_it = headers.find("Content-Length"); content_len_it != headers.end()) {
-                unsigned long long content_len;
-                try {
-                    content_len = std::stoull(content_len_it->second);
-                } catch (...) {
-                    return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_HTTP, "parse HTTP content length"));
-                }
-
-                if (content_len) {
-                    if (recv_cb) {
-                        while (body_received < content_len) {
-                            std::vector<char> chunk(std::min<unsigned long long>(content_len - body_received, body_chunk_rlimit));
-                            pn::Result<size_t> result = buf_receiver.recvall(conn, chunk.data(), chunk.size());
-                            if (!result) {
-                                return std::unexpected(result.error());
-                            }
-                            body_received += *result;
-                            if (*result != chunk.size()) {
-                                return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_HTTP, "read HTTP body"));
-                            }
-
-                            if (!recv_cb(std::move(chunk))) {
-                                return std::unexpected(pn::make_polynet_error(pn::PN_ERROR_USER_CALLBACK, "process HTTP body callback"));
-                            }
-                        }
-                    } else {
-                        if (content_len > body_rlimit) {
-                            return std::unexpected(make_polyweb_error(PW_ERROR_LIMIT_EXCEEDED, "read HTTP body"));
-                        }
-                        body.resize(content_len);
-                        pn::Result<size_t> result = buf_receiver.recvall(conn, body.data(), content_len);
-                        if (!result) {
-                            return std::unexpected(result.error());
-                        }
-                        body_received += *result;
-                        if (*result != content_len) {
-                            body.resize(*result);
-                            return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_HTTP, "read HTTP body"));
-                        }
-                    }
-                }
-            }
-        }
-
-        return {};
+        return Message::parse(conn, buf_receiver, parts, config);
     }
+
+    template class Message<Request>;
+    template class Message<Response>;
 } // namespace pw

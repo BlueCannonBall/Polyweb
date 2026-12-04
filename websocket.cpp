@@ -254,11 +254,14 @@ namespace pw {
                 if (recv_cb) {
                     for (uint64_t received = 0; received < payload_len;) {
                         std::vector<char> chunk(std::min<uint64_t>(payload_len - received, frame_rlimit));
-                        if (pn::Result<size_t> result = buf_receiver.recvall(conn, chunk.data(), chunk.size()); !result) {
+                        pn::Result<size_t> result = buf_receiver.recv(conn, chunk.data(), chunk.size());
+                        if (!result) {
                             return std::unexpected(result.error());
-                        } else if (*result != chunk.size()) {
+                        }
+                        if (!*result) {
                             return std::unexpected(make_polyweb_error(PW_ERROR_INVALID_WS, "read WebSocket payload"));
                         }
+                        chunk.resize(*result);
 
                         if (masked) {
                             for (size_t i = 0; i < chunk.size(); ++i) {

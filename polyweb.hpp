@@ -235,59 +235,72 @@ namespace pw {
 
     struct MessageConfig {
         unsigned int header_climit = 100;
-        size_t header_name_rlimit = 500;
-        size_t header_value_rlimit = 4'000'000;
-        size_t body_chunk_rlimit = 16'000'000;
+        size_t header_name_rlimit = 250;
+        size_t header_value_rlimit = 8'000;
+        size_t body_chunk_rlimit = 16'000;
         size_t body_rlimit = 32'000'000;
         size_t misc_rlimit = 1'000;
     };
 
-    class Request {
+    template <typename Derived>
+    class Message {
     public:
-        std::string method;
-        std::string target;
         Headers headers;
         std::vector<char> body;
         std::move_only_function<std::generator<std::vector<char>>() &&> send_cb;
         std::move_only_function<bool(std::vector<char>)> recv_cb;
         unsigned long long body_received = 0;
         bool body_started = false;
+
+    protected:
+        Message() = default;
+        Message(Headers headers, std::vector<char> body = {}, decltype(send_cb) send_cb = {}):
+            headers(std::move(headers)),
+            body(std::move(body)),
+            send_cb(std::move(send_cb)) {}
+
+        pn::Status build(pn::tcp::Connection& conn, int parts = PW_HTTP_MESSAGE_PART_ALL);
+        pn::Status parse(pn::tcp::Connection& conn, pn::tcp::BufReceiver& buf_receiver, int parts, const MessageConfig& config, bool discard = false);
+    };
+
+    class Request : public Message<Request> {
+    public:
+        std::string method;
+        std::string target;
         QueryParameters query_parameters;
         std::string http_version = "HTTP/1.1";
 
         Request() = default;
         Request(std::string method, std::string target, Headers headers = {}, std::string http_version = "HTTP/1.1"):
+            Message(std::move(headers)),
             method(std::move(method)),
             target(std::move(target)),
-            headers(std::move(headers)),
             http_version(std::move(http_version)) {}
         Request(std::string method, std::string target, std::vector<char> body, Headers headers = {}, std::string http_version = "HTTP/1.1"):
+            Message(std::move(headers), std::move(body)),
             method(std::move(method)),
             target(std::move(target)),
-            headers(std::move(headers)),
-            body(std::move(body)),
             http_version(std::move(http_version)) {}
         Request(std::string method, std::string target, pn::StringView body, Headers headers = {}, std::string http_version = "HTTP/1.1"):
+            Message(std::move(headers), {body.begin(), body.end()}),
             method(std::move(method)),
             target(std::move(target)),
-            headers(std::move(headers)),
-            body(body.begin(), body.end()),
             http_version(std::move(http_version)) {}
         Request(std::string method, std::string target, decltype(send_cb) send_cb, Headers headers = {}, std::string http_version = "HTTP/1.1"):
+            Message(std::move(headers), {}, std::move(send_cb)),
             method(std::move(method)),
             target(std::move(target)),
-            headers(std::move(headers)),
-            send_cb(std::move(send_cb)),
             http_version(std::move(http_version)) {}
         Request(std::string method, std::string target, QueryParameters query_parameters = {}, Headers headers = {}, std::string http_version = "HTTP/1.1"):
+            Message(std::move(headers)),
             method(std::move(method)),
             target(std::move(target)),
-            headers(std::move(headers)),
             query_parameters(std::move(query_parameters)),
             http_version(std::move(http_version)) {}
 
         std::vector<char> build(int parts = PW_HTTP_MESSAGE_PART_ALL);
-        pn::Status build(pn::tcp::Connection& conn, int parts = PW_HTTP_MESSAGE_PART_ALL);
+
+        using Message::build;
 
         std::string build_string(int parts = PW_HTTP_MESSAGE_PART_ALL) {
             std::vector<char> ret = build(parts);
@@ -323,41 +336,32 @@ namespace pw {
         pn::Status discard_body(pn::tcp::Connection& conn, pn::tcp::BufReceiver& buf_receiver, const MessageConfig& config = {});
     };
 
-    class Response {
+    class Response : public Message<Response> {
     public:
         uint16_t status_code;
         std::string reason_phrase;
-        std::vector<char> body;
-        std::move_only_function<std::generator<std::vector<char>>() &&> send_cb;
-        std::move_only_function<bool(std::vector<char>)> recv_cb;
-        unsigned long long body_received = 0;
-        bool body_started = false;
-        Headers headers;
         std::string http_version = "HTTP/1.1";
 
         Response() = default;
         Response(uint16_t status_code, Headers headers = {}, std::string http_version = "HTTP/1.1"):
+            Message(std::move(headers)),
             status_code(status_code),
             reason_phrase(status_code_to_reason_phrase(status_code)),
-            headers(std::move(headers)),
             http_version(std::move(http_version)) {}
         Response(uint16_t status_code, std::vector<char> body, Headers headers = {}, std::string http_version = "HTTP/1.1"):
+            Message(std::move(headers), std::move(body)),
             status_code(status_code),
             reason_phrase(status_code_to_reason_phrase(status_code)),
-            body(std::move(body)),
-            headers(std::move(headers)),
             http_version(std::move(http_version)) {}
         Response(uint16_t status_code, pn::StringView body, Headers headers = {}, std::string http_version = "HTTP/1.1"):
+            Message(std::move(headers), {body.begin(), body.end()}),
             status_code(status_code),
             reason_phrase(status_code_to_reason_phrase(status_code)),
-            body(body.begin(), body.end()),
-            headers(std::move(headers)),
             http_version(std::move(http_version)) {}
         Response(uint16_t status_code, decltype(send_cb) send_cb, Headers headers = {}, std::string http_version = "HTTP/1.1"):
+            Message(std::move(headers), {}, std::move(send_cb)),
             status_code(status_code),
             reason_phrase(status_code_to_reason_phrase(status_code)),
-            send_cb(std::move(send_cb)),
-            headers(std::move(headers)),
             http_version(std::move(http_version)) {}
 
         static Response make_basic(uint16_t status_code, Headers headers = {}, std::string http_version = "HTTP/1.1") {
@@ -369,7 +373,8 @@ namespace pw {
         }
 
         std::vector<char> build(int parts = PW_HTTP_MESSAGE_PART_ALL);
-        pn::Status build(pn::tcp::Connection& conn, int parts = PW_HTTP_MESSAGE_PART_ALL);
+
+        using Message::build;
 
         std::string build_string(int parts = PW_HTTP_MESSAGE_PART_ALL) {
             std::vector<char> ret = build(parts);
@@ -397,7 +402,7 @@ namespace pw {
     };
 
     struct WSConfig {
-        size_t frame_rlimit = 16'000'000;
+        size_t frame_rlimit = 16'000;
         size_t message_rlimit = 32'000'000;
     };
 

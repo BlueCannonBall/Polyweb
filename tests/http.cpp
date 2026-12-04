@@ -344,6 +344,42 @@ TEST(http_chunked_receiver_streams_chunks) {
     CHECK(to_string(body) == "onetwo");
 }
 
+TEST(http_body_callbacks_receive_short_reads) {
+    auto check = [](auto& message, pn::StringView start_line, bool chunked) {
+        const std::string head = std::string(start_line) + (chunked
+            ? "Transfer-Encoding: chunked\r\n\r\n3\r\n"
+            : "Content-Length: 3\r\n\r\n");
+        const auto tail = to_bytes(chunked ? "bc\r\n0\r\n\r\n" : "bc");
+        ScriptedConnection conn(to_bytes(head + "a"), 1);
+        pn::tcp::BufReceiver receiver(1);
+        std::string body;
+        message.recv_cb = [&](std::vector<char> chunk) {
+            if (body.empty()) {
+                CHECK(to_string(chunk) == "a");
+                conn.input.insert(conn.input.end(), tail.begin(), tail.end());
+            }
+            body.append(chunk.begin(), chunk.end());
+            return true;
+        };
+        CHECK(message.parse(conn, receiver));
+        CHECK(body == "abc");
+
+        ScriptedConnection truncated(to_bytes(head + "a"), 1);
+        pn::tcp::BufReceiver truncated_receiver(1);
+        message.recv_cb = [](std::vector<char>) { return true; };
+        auto result = message.parse(truncated, truncated_receiver);
+        CHECK(!result);
+        CHECK(result.error().operation == (chunked ? "read HTTP chunk" : "read HTTP body"));
+    };
+
+    for (bool chunked : {false, true}) {
+        pw::Request request;
+        check(request, "POST / HTTP/1.1\r\n", chunked);
+        pw::Response response;
+        check(response, "HTTP/1.1 200 OK\r\n", chunked);
+    }
+}
+
 TEST(http_parsers_reject_malformed_and_limited_messages) {
     {
         ScriptedConnection conn(to_bytes("GET / HTTP/1.1\r\nContent-Length: no\r\n\r\n"));
