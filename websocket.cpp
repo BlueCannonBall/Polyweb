@@ -395,8 +395,8 @@ namespace pw {
             return result;
         }
 
-        if (!url_info.credentials.empty() && !headers.count("WWW-Authenticate")) {
-            headers["WWW-Authenticate"] = "basic " + base64_encode(url_info.credentials.data(), url_info.credentials.size());
+        if (!url_info.credentials.empty() && !headers.count("Authorization")) {
+            headers["Authorization"] = "basic " + base64_encode(url_info.credentials.data(), url_info.credentials.size());
         }
 
         return ws_connect(url_info.hostname(), url_info.port(), std::move(url_info.path), resp, std::move(url_info.query_parameters), std::move(headers));
@@ -459,8 +459,8 @@ namespace pw {
             return result;
         }
 
-        if (!url_info.credentials.empty() && !headers.count("WWW-Authenticate")) {
-            headers["WWW-Authenticate"] = "basic " + base64_encode(url_info.credentials.data(), url_info.credentials.size());
+        if (!url_info.credentials.empty() && !headers.count("Authorization")) {
+            headers["Authorization"] = "basic " + base64_encode(url_info.credentials.data(), url_info.credentials.size());
         }
 
         return make_ws_client(client, url_info.hostname(), url_info.port(), url_info.scheme == "wss", std::move(url_info.path), resp, std::move(url_info.query_parameters), std::move(headers), config);
@@ -553,8 +553,8 @@ namespace pw {
             return result;
         }
 
-        if (!url_info.credentials.empty() && !headers.count("WWW-Authenticate")) {
-            headers["WWW-Authenticate"] = "basic " + base64_encode(url_info.credentials.data(), url_info.credentials.size());
+        if (!url_info.credentials.empty() && !headers.count("Authorization")) {
+            headers["Authorization"] = "basic " + base64_encode(url_info.credentials.data(), url_info.credentials.size());
         }
 
         return make_proxied_ws_client(client, url_info.hostname(), url_info.port(), url_info.scheme == "wss", std::move(url_info.path), proxy_url, resp, std::move(url_info.query_parameters), std::move(headers), config);
